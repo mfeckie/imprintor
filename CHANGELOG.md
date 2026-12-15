@@ -1,5 +1,9 @@
 ## Changelog
 
+## Unreleased
+
+- **Fixed:** native memory no longer grows while compiles keep overlapping ([#24](https://github.com/mfeckie/imprintor/pull/24)). 0.10.0 cleared Typst's cache only when no compile was running. Now each compile that finishes drops every cache entry that no running compile has used.
+
 ## 0.10.0
 
 - **Added:** a `:pdf_tagged` option on `Imprintor.Config.new/3` ([#25](https://github.com/mfeckie/imprintor/pull/25)). PDFs stay tagged for accessibility by default; pass `pdf_tagged: false` to leave the tags out. The PDF/A-1a, A-2a, A-3a and UA-1 standards require tags, so combining `pdf_tagged: false` with one of these returns `{:error, "cannot disable PDF tags because they are required by ..."}`.
