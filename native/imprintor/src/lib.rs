@@ -1,9 +1,10 @@
 use rustler::types::binary;
 use rustler::{NifStruct, Term};
-use std::collections::HashMap;
+use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use typst::diag::{FileError, FileResult, PackageError, PackageResult};
 use typst::ecow::eco_format;
 use typst::foundations::{Array, Dict, Str, Value};
@@ -360,57 +361,89 @@ impl typst::World for ImprintorNifWorld {
     }
 }
 
-/// Number of compiles currently running, across all dirty schedulers.
-static ACTIVE_COMPILES: AtomicUsize = AtomicUsize::new(0);
+/// Typst memoizes compile and export work in a process-wide cache (`comemo`)
+/// that only shrinks when the host calls `comemo::evict`. Without eviction,
+/// entries accumulate for the life of the BEAM, in native memory the VM can't
+/// see or reclaim. Every compile in the process shares the cache, and Typst
+/// relies on it between its own layout passes, so evicting entries a running
+/// compile still needs forces it to redo that work.
+///
+/// Each `evict(max_age)` adds one to every entry's age and drops entries whose
+/// age is then above `max_age`; a cache hit resets an entry's age to zero.
+/// Evicting with `max_age` set to the number of evictions since the oldest
+/// running compile started therefore keeps everything a running compile has
+/// used, and drops the rest. With nothing running, that is `evict(0)`.
+#[derive(Default)]
+struct Evictions {
+    count: usize,
+    /// Start generation -> compiles that started then and are still running.
+    running: BTreeMap<usize, usize>,
+}
 
-/// Marks one compile as in flight, and clears Typst's global memoization
-/// cache when the last in-flight compile finishes.
-///
-/// Typst memoizes compilation and export work in a process-wide cache
-/// (`comemo`) that only shrinks when the host calls `comemo::evict`. Without
-/// eviction, entries accumulate for the life of the BEAM (native memory that
-/// the VM can't see or reclaim). The cache is shared by every compile in the
-/// process, and Typst relies on it between its own layout passes, so evicting
-/// while another compile is still running would force that compile to redo
-/// its work. Evicting only when the count drops to zero avoids that.
-///
-/// A compile that starts in the instant between the count reaching zero and
-/// the eviction loses only the little it has cached so far, so this needs no
-/// lock.
+impl Evictions {
+    /// Records a starting compile and returns its start generation.
+    fn start(&mut self) -> usize {
+        *self.running.entry(self.count).or_default() += 1;
+        self.count
+    }
+
+    /// Records a finished compile and returns `max_age` for the eviction that
+    /// follows it.
+    fn finish(&mut self, start: usize) -> usize {
+        if let Entry::Occupied(mut running) = self.running.entry(start) {
+            *running.get_mut() -= 1;
+            if *running.get() == 0 {
+                running.remove();
+            }
+        }
+        self.count += 1;
+        let oldest = self.running.keys().next().copied().unwrap_or(self.count);
+        self.count - oldest
+    }
+}
+
+static EVICTIONS: Mutex<Evictions> = Mutex::new(Evictions {
+    count: 0,
+    running: BTreeMap::new(),
+});
+
+fn evictions() -> MutexGuard<'static, Evictions> {
+    // Every update completes before the lock is released, so a poisoned lock
+    // still holds consistent counts.
+    EVICTIONS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Registers a running compile, and evicts the cache when dropped.
 struct CompileGuard {
-    active: &'static AtomicUsize,
+    start: usize,
 }
 
 impl CompileGuard {
-    fn enter(active: &'static AtomicUsize) -> Self {
-        active.fetch_add(1, Ordering::AcqRel);
-        Self { active }
-    }
-
-    /// Returns whether this was the last in-flight compile.
-    fn leave(&self) -> bool {
-        self.active.fetch_sub(1, Ordering::AcqRel) == 1
+    fn enter() -> Self {
+        Self {
+            start: evictions().start(),
+        }
     }
 }
 
 impl Drop for CompileGuard {
     fn drop(&mut self) {
-        if self.leave() {
-            typst::comemo::evict(0);
-        }
+        let mut evictions = evictions();
+        // Evicting under the lock keeps comemo's ages in step with `count`.
+        typst::comemo::evict(evictions.finish(self.start));
     }
 }
 
 /// Builds a world from `config`, compiles it, and passes the document to
 /// `export`. Every NIF that runs Typst must go through here, so that the
-/// compile is counted and the cache is evicted afterwards.
+/// compile is tracked and the cache is evicted afterwards.
 fn compile_with<T>(
     config: ImprintorConfig,
     export: impl FnOnce(&PagedDocument) -> Result<T, String>,
 ) -> Result<T, String> {
     // Declared first so it drops last, after the world and document, and also
     // on early returns and panics.
-    let _guard = CompileGuard::enter(&ACTIVE_COMPILES);
+    let _guard = CompileGuard::enter();
     let world = ImprintorNifWorld::new(config);
     let document = compile_document(&world)?;
     export(&document)
@@ -733,57 +766,35 @@ mod tests {
     }
 
     #[test]
-    fn compile_guard_reports_last_leaver_only() {
-        static ACTIVE: AtomicUsize = AtomicUsize::new(0);
-
-        let first = CompileGuard::enter(&ACTIVE);
-        let second = CompileGuard::enter(&ACTIVE);
-        assert_eq!(ACTIVE.load(Ordering::SeqCst), 2);
-
-        assert!(!first.leave());
-        assert!(second.leave());
-        assert_eq!(ACTIVE.load(Ordering::SeqCst), 0);
-        std::mem::forget(first);
-        std::mem::forget(second);
+    fn lone_compile_clears_everything() {
+        let mut evictions = Evictions::default();
+        let start = evictions.start();
+        assert_eq!(evictions.finish(start), 0);
     }
 
     #[test]
-    fn compile_guard_drop_releases_count_on_panic() {
-        static ACTIVE: AtomicUsize = AtomicUsize::new(0);
-
-        let result = std::panic::catch_unwind(|| {
-            let _guard = CompileGuard::enter(&ACTIVE);
-            panic!("compile failed");
-        });
-
-        assert!(result.is_err());
-        assert_eq!(ACTIVE.load(Ordering::SeqCst), 0);
-    }
-
-    #[test]
-    fn concurrent_guards_return_count_to_zero() {
-        static ACTIVE: AtomicUsize = AtomicUsize::new(0);
-        static LAST_LEAVERS: AtomicUsize = AtomicUsize::new(0);
-
-        let threads: Vec<_> = (0..8)
-            .map(|_| {
-                std::thread::spawn(|| {
-                    for _ in 0..1000 {
-                        let guard = CompileGuard::enter(&ACTIVE);
-                        if guard.leave() {
-                            LAST_LEAVERS.fetch_add(1, Ordering::SeqCst);
-                        }
-                        std::mem::forget(guard);
-                    }
-                })
-            })
-            .collect();
-        for thread in threads {
-            thread.join().unwrap();
+    fn keeps_everything_used_since_the_oldest_running_compile_started() {
+        let mut evictions = Evictions::default();
+        let long = evictions.start();
+        for n in 1..=50 {
+            let short = evictions.start();
+            assert_eq!(evictions.finish(short), n);
         }
+        assert_eq!(evictions.finish(long), 0);
+    }
 
-        assert_eq!(ACTIVE.load(Ordering::SeqCst), 0);
-        assert!(LAST_LEAVERS.load(Ordering::SeqCst) >= 1);
+    #[test]
+    fn oldest_moves_to_the_next_running_compile() {
+        let mut evictions = Evictions::default();
+        let first = evictions.start(); // generation 0
+        let filler = evictions.start();
+        assert_eq!(evictions.finish(filler), 1);
+        let second = evictions.start(); // generation 1
+        let also_second = evictions.start(); // generation 1
+                                             // `first` finishing is eviction 2, and `second` started after 1.
+        assert_eq!(evictions.finish(first), 1);
+        assert_eq!(evictions.finish(second), 2);
+        assert_eq!(evictions.finish(also_second), 0);
     }
 }
 
