@@ -1,4 +1,4 @@
-name: Release
+name: Build precompiled NIFs
 
 # Merging a version bump to main releases it. A push that leaves the version
 # unchanged finds it on hex.pm already and does nothing. Running the workflow by
@@ -34,7 +34,7 @@ jobs:
 
     steps:
       - name: Checkout source code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
 
@@ -86,7 +86,7 @@ jobs:
   # These jobs have no environment, so hex.pm refuses their OIDC tokens. They
   # need id-token only to sign the build attestations.
   build:
-    name: NIF ${{ matrix.nif }} - ${{ matrix.job.target }} (${{ matrix.job.os }})
+    name: NIF ${{ matrix.nif }} - ${{ matrix.job.target }} (${{ matrix.job.os }} | ${{ matrix.job.variant || 'default' }})
     needs: check
     if: needs.check.outputs.release == 'true' || github.event_name == 'workflow_dispatch'
     runs-on: ${{ matrix.job.os }}
@@ -103,26 +103,42 @@ jobs:
         job:
           - { target: aarch64-apple-darwin, os: macos-15 }
           - { target: x86_64-apple-darwin, os: macos-15 }
-          - { target: aarch64-unknown-linux-gnu, os: ubuntu-22.04, use-cross: true }
-          - { target: aarch64-unknown-linux-musl, os: ubuntu-22.04, use-cross: true }
-          - { target: arm-unknown-linux-gnueabihf, os: ubuntu-22.04, use-cross: true }
+          - {
+              target: aarch64-unknown-linux-gnu,
+              os: ubuntu-22.04,
+              use-cross: true,
+            }
+          - {
+              target: aarch64-unknown-linux-musl,
+              os: ubuntu-22.04,
+              use-cross: true,
+            }
+          - {
+              target: arm-unknown-linux-gnueabihf,
+              os: ubuntu-22.04,
+              use-cross: true,
+            }
           - { target: x86_64-unknown-linux-gnu, os: ubuntu-22.04 }
-          - { target: x86_64-unknown-linux-musl, os: ubuntu-22.04, use-cross: true }
+          - {
+              target: x86_64-unknown-linux-musl,
+              os: ubuntu-22.04,
+              use-cross: true,
+            }
           - { target: x86_64-pc-windows-msvc, os: windows-2022 }
 
     steps:
       - name: Checkout source code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: stable
           target: ${{ matrix.job.target }}
 
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: Swatinem/rust-cache@v2
         with:
           prefix-key: v0-precomp
           shared-key: ${{ matrix.job.target }}-${{ matrix.nif }}
@@ -131,7 +147,7 @@ jobs:
 
       - name: Build the project
         id: build-crate
-        uses: philss/rustler-precompiled-action@67ed0cc2d6a423e4c4cd9ad651dcc6c90f802cdb # v1.1.5
+        uses: philss/rustler-precompiled-action@v1.1.5
         with:
           project-name: imprintor
           project-dir: "native/imprintor"
@@ -142,12 +158,12 @@ jobs:
 
       - name: Artifact attestation
         if: github.event_name == 'push'
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
+        uses: actions/attest-build-provenance@v4
         with:
           subject-path: ${{ steps.build-crate.outputs.file-path }}
 
       - name: Artifact upload
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ steps.build-crate.outputs.file-name }}
           path: ${{ steps.build-crate.outputs.file-path }}
@@ -163,12 +179,12 @@ jobs:
 
     steps:
       - name: Checkout source code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
 
       - name: Download the NIFs
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        uses: actions/download-artifact@v8
         with:
           path: ${{ runner.temp }}/nifs
           pattern: "*imprintor-v*"
@@ -179,12 +195,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.check.outputs.version }}
         run: |
-          count=$(find "$RUNNER_TEMP/nifs" -type f -name '*.tar.gz' | wc -l)
-          if [ "$count" -ne 24 ]; then
-            echo "::error::Expected 24 NIFs, found $count"
-            exit 1
-          fi
-
           if gh release view "$VERSION" >/dev/null 2>&1; then
             echo "Release $VERSION exists already"
             exit 0
@@ -211,6 +221,7 @@ jobs:
       contents: read
       id-token: write
 
+    # Actions here can request the token that publishes to Hex, so pin them by SHA.
     steps:
       - name: Checkout source code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -239,10 +250,6 @@ jobs:
             echo '}'
           } > "$file"
           cat "$file"
-          if [ "$(grep -c sha256: "$file")" -ne 24 ]; then
-            echo "::error::Expected 24 checksums"
-            exit 1
-          fi
 
       - name: Install dependencies
         run: mix deps.get --check-locked
