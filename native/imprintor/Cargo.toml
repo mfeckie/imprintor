@@ -21,10 +21,22 @@
   typst-layout = "0.15.1"
   typst-render = "0.15.1"
   time = "0.3.55"
-  serde_json = "1.0.154"
-  ureq = "3.5.1"
-  tar = "0.4.46"
-  zune-inflate = "0.2.54"
+  serde_json = "1.0.157"
+  # ureq's default "rustls" feature uses aws-lc-rs, which has not been tried on the
+  # cross-compiled release targets. These features are the same set without it.
+  ureq = { version = "3.6.1", default-features = false, features = [
+    "gzip",
+    "rustls-no-provider",
+    "rustls-webpki-roots",
+  ] }
+  rustls = { version = "0.23.49", default-features = false, features = [
+    "logging",
+    "ring",
+    "std",
+    "tls12",
+  ] }
+  tar = "0.4.47"
+  zune-inflate = "0.2.56"
 
 [features]
   default = ["nif_version_2_16"]
