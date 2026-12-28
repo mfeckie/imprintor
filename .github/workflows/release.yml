@@ -204,6 +204,8 @@ jobs:
           workspaces: |
             native/imprintor
 
+      # use-cross must be empty here: the action's default is the string "false",
+      # which its condition for installing the Linux-only cross binary takes as true.
       - name: Build for NIF 2.16
         uses: philss/rustler-precompiled-action@v1.1.5
         with:
@@ -212,6 +214,7 @@ jobs:
           project-version: ${{ needs.check.outputs.version }}
           nif-version: "2.16"
           target: ${{ matrix.target }}
+          use-cross: ""
 
       - name: Build for NIF 2.17
         uses: philss/rustler-precompiled-action@v1.1.5
@@ -221,6 +224,7 @@ jobs:
           project-version: ${{ needs.check.outputs.version }}
           nif-version: "2.17"
           target: ${{ matrix.target }}
+          use-cross: ""
 
       - name: Build for NIF 2.18
         uses: philss/rustler-precompiled-action@v1.1.5
@@ -230,6 +234,7 @@ jobs:
           project-version: ${{ needs.check.outputs.version }}
           nif-version: "2.18"
           target: ${{ matrix.target }}
+          use-cross: ""
 
       - name: Artifact attestation
         if: github.event_name == 'push'
