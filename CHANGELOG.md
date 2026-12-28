@@ -3,6 +3,7 @@
 ## Unreleased
 
 - **Internal:** Rust and Elixir dependencies are updated. ureq 3.6 switched its default TLS crypto library from `ring` to `aws-lc-rs`. Imprintor stays on `ring`, which is already known to build for every precompiled target.
+- **Internal:** merging a version bump to `main` now builds the NIFs, tags the release and publishes to Hex with [Workload Identity](https://hex.pm/docs/workload-identity), without a stored API key.
 
 ## 0.10.1
 
