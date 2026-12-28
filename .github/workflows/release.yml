@@ -101,8 +101,8 @@ jobs:
       matrix:
         nif: ["2.16", "2.17", "2.18"]
         job:
-          - { target: aarch64-apple-darwin, os: macos-15 }
-          - { target: x86_64-apple-darwin, os: macos-15 }
+          - { target: aarch64-apple-darwin, os: macos-26 }
+          - { target: x86_64-apple-darwin, os: macos-26 }
           - {
               target: aarch64-unknown-linux-gnu,
               os: ubuntu-22.04,
