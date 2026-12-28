@@ -19,6 +19,11 @@ concurrency:
 env:
   RUST_MIN_STACK: 33554432
 
+# Naming bash explicitly turns on pipefail.
+defaults:
+  run:
+    shell: bash
+
 jobs:
   check:
     name: Check version
@@ -151,7 +156,7 @@ jobs:
   github-release:
     name: Create GitHub release
     needs: [check, build]
-    if: github.event_name == 'push'
+    if: needs.check.outputs.release == 'true'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -197,6 +202,7 @@ jobs:
   publish:
     name: Publish to Hex
     needs: [check, github-release]
+    if: needs.check.outputs.release == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     # The workload identity on hex.pm names this environment and this file.
