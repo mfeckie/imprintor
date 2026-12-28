@@ -153,8 +153,10 @@ impl ImprintorNifWorld {
             package.namespace, package.name, package.version,
         );
 
+        let agent = http_agent();
         let mut response = retry(|| {
-            let response = ureq::get(&url)
+            let response = agent
+                .get(&url)
                 .call()
                 .map_err(|error| eco_format!("{error}"))?;
 
@@ -248,6 +250,24 @@ fn retry<T, E>(mut f: impl FnMut() -> Result<T, E>) -> Result<T, E> {
     } else {
         f()
     }
+}
+
+/// The crypto provider is set on the agent rather than installed as the rustls
+/// process default, because other NIFs in the same BEAM may use rustls too.
+///
+/// rustls deprecates ring only for its lack of post-quantum key exchange. That
+/// protects long-lived secrets, and this agent only downloads public packages.
+#[allow(deprecated)]
+fn http_agent() -> ureq::Agent {
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let tls_config = ureq::tls::TlsConfig::builder()
+        .unversioned_rustls_crypto_provider(provider)
+        .build();
+
+    ureq::Agent::config_builder()
+        .tls_config(tls_config)
+        .build()
+        .new_agent()
 }
 
 fn http_successful(status: u16) -> bool {

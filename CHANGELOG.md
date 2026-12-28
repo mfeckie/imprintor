@@ -1,5 +1,9 @@
 ## Changelog
 
+## Unreleased
+
+- **Internal:** Rust and Elixir dependencies are updated. ureq 3.6 switched its default TLS crypto library from `ring` to `aws-lc-rs`. Imprintor stays on `ring`, which is already known to build for every precompiled target.
+
 ## 0.10.1
 
 - **Fixed:** native memory no longer grows while compiles keep overlapping ([#24](https://github.com/mfeckie/imprintor/pull/24)). 0.10.0 cleared Typst's cache only when no compile was running. Now each compile that finishes drops every cache entry that no running compile has used.
