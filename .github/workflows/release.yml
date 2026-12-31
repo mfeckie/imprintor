@@ -300,6 +300,9 @@ jobs:
     permissions:
       contents: read
       id-token: write
+    env:
+      # dev builds the NIF from source, docs uses the released one.
+      MIX_ENV: docs
 
     # Actions here can request the token that publishes to Hex, so pin them by SHA.
     steps:
