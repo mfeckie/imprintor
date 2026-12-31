@@ -542,6 +542,18 @@ defmodule ImprintorTest do
     IO.inspect("After memory usage: #{:erlang.memory(:total)} bytes")
   end
 
+  test "maps are iterated in a stable order" do
+    data = Map.new(1..20, fn i -> {"key#{i}", i} end)
+    keys = data |> Map.keys() |> Enum.map_join(",", &inspect/1)
+
+    template = """
+    #assert.eq(sys.inputs.elixir_data.keys(), (#{keys}))
+    ok
+    """
+
+    assert {:ok, _pdf} = Imprintor.compile_to_pdf(Imprintor.Config.new(template, data))
+  end
+
   test "compile_to_pdf with custom font (Varela Round)" do
     template = """
     #set text(font: "Varela Round", fallback: false)
