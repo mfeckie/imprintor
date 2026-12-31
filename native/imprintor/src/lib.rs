@@ -1,5 +1,5 @@
 use rustler::types::binary;
-use rustler::{NifStruct, Term};
+use rustler::{ListIterator, MapIterator, NifStruct, Term};
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -348,13 +348,12 @@ fn typst_values_from_elxiir(term: Term) -> typst::foundations::Value {
             Value::Str(atom.into())
         }
         rustler::TermType::Binary => {
-            let binary: binary::Binary = term.decode().unwrap();
-            let string = String::from_utf8(binary.to_vec()).unwrap();
+            let string: &str = term.decode().unwrap();
             Value::Str(string.into())
         }
         rustler::TermType::List => {
-            let list: Vec<Term> = term.decode().unwrap();
-            let typst_array: Array = list.into_iter().map(typst_values_from_elxiir).collect();
+            let list: ListIterator = term.decode().unwrap();
+            let typst_array: Array = list.map(typst_values_from_elxiir).collect();
             Value::Array(typst_array)
         }
         rustler::TermType::Tuple => {
@@ -370,19 +369,16 @@ fn typst_values_from_elxiir(term: Term) -> typst::foundations::Value {
             }
         }
         rustler::TermType::Map => {
-            let map: HashMap<Term, Term> = term.decode().unwrap();
+            let map: MapIterator = term.decode().unwrap();
             let mut dict = Dict::new();
 
             for (key, value) in map {
-                let key_str = match key.get_type() {
-                    rustler::TermType::Atom => key.atom_to_string().unwrap(),
-                    rustler::TermType::Binary => {
-                        let binary: binary::Binary = key.decode().unwrap();
-                        String::from_utf8(binary.to_vec()).unwrap()
-                    }
+                let key: Str = match key.get_type() {
+                    rustler::TermType::Atom => key.atom_to_string().unwrap().into(),
+                    rustler::TermType::Binary => key.decode::<&str>().unwrap().into(),
                     _ => continue, // Skip unsupported key types
                 };
-                dict.insert(Str::from(key_str), typst_values_from_elxiir(value));
+                dict.insert(key, typst_values_from_elxiir(value));
             }
             Value::Dict(dict)
         }
@@ -527,11 +523,19 @@ fn compile_with<T>(
     config: ImprintorConfig,
     export: impl FnOnce(&PagedDocument) -> Result<T, String>,
 ) -> Result<T, String> {
-    // Declared first so it drops last, after the world and document, and also
-    // on early returns and panics.
+    let document = {
+        // Declared first so it drops last, after the world, and also on early
+        // returns and panics.
+        let _guard = CompileGuard::enter();
+        let world = ImprintorNifWorld::new(config);
+        compile_document(&world)?
+    };
+
+    // Export reuses almost nothing that layout cached, so it runs under its own
+    // guard. That lets the layout cache be freed before export allocates.
     let _guard = CompileGuard::enter();
-    let world = ImprintorNifWorld::new(config);
-    let document = compile_document(&world)?;
+    // Rebound so that it drops before the guard evicts.
+    let document = document;
     export(&document)
 }
 

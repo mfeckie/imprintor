@@ -1,5 +1,11 @@
 ## Changelog
 
+## Unreleased
+
+- **Changed:** system fonts are now scanned once per OS process instead of on every compile. The scan parses every installed font, so the saving depends on how many there are: with about 400 font files, a one-line document went from 118ms to under 1ms after the first compile. The BEAM's OS process also stays much smaller. Fonts installed while the BEAM is running are not seen until it restarts. Directories in `:extra_fonts` are still scanned on every compile.
+- **Changed:** Typst's layout cache is freed before the PDF or PNG is exported, which lowers peak memory when large documents compile concurrently.
+- **Changed:** converting Elixir data to Typst values makes fewer copies. Maps now keep Elixir's own key order when a template iterates over them; before, the order was random and could change between compiles.
+
 ## 0.10.2
 
 - **Fixed:** Rust dependencies are updated, which picks up security fixes in `serde_json` and `url`.
