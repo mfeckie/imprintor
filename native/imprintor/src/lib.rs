@@ -4,7 +4,7 @@ use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use typst::diag::{FileError, FileResult, PackageError, PackageResult};
 use typst::ecow::eco_format;
 use typst::foundations::{Array, Dict, Str, Value};
@@ -14,7 +14,7 @@ use typst::syntax::{FileId, Source, VirtualRoot};
 use typst::text::{Font, FontBook};
 use typst::utils::LazyHash;
 use typst::{Library, LibraryExt};
-use typst_kit::fonts::{self, FontStore};
+use typst_kit::fonts::{self, FontPath, FontSource, FontStore};
 use typst_layout::PagedDocument;
 use typst_pdf::{PdfOptions, PdfStandard, PdfStandards};
 use typst_render::RenderOptions;
@@ -51,11 +51,84 @@ impl FileEntry {
     }
 }
 
+/// The system and embedded fonts, scanned once per OS process.
+///
+/// Scanning parses every font installed on the machine, which costs far more
+/// than compiling a small document. Only metadata and paths are kept for system
+/// fonts. This store's own `font` method must not be used, because it would keep
+/// each loaded font file in memory for the life of the BEAM.
+fn base_fonts() -> &'static FontStore {
+    // Unlike `LazyLock`, a panic while scanning leaves this empty, so the next
+    // compile tries again.
+    static BASE_FONTS: OnceLock<FontStore> = OnceLock::new();
+    BASE_FONTS.get_or_init(|| {
+        let mut store = FontStore::new();
+        store.extend(fonts::system());
+        store.extend(fonts::embedded());
+        store
+    })
+}
+
+/// The fonts one compile can use: the shared base fonts, then its own extras.
+/// Font files are loaded on first use and freed with the compile.
+struct CompileFonts {
+    base: &'static FontStore,
+    extra: Vec<FontPath>,
+    /// Base and extra fonts together, or `None` when there are no extras.
+    book: Option<LazyHash<FontBook>>,
+    loaded: Vec<OnceLock<Option<Font>>>,
+}
+
+impl CompileFonts {
+    fn new(extra_directories: &[String]) -> Self {
+        let base = base_fonts();
+        let mut extra = Vec::new();
+        let mut book = None;
+
+        for directory in extra_directories {
+            for (path, info) in fonts::scan(Path::new(directory)) {
+                book.get_or_insert_with(|| base.book().clone()).push(info);
+                extra.push(path);
+            }
+        }
+
+        let base_len = (0..)
+            .take_while(|&index| base.source(index).is_some())
+            .count();
+        let extra_len = extra.len();
+        Self {
+            base,
+            extra,
+            book,
+            loaded: std::iter::repeat_with(OnceLock::new)
+                .take(base_len + extra_len)
+                .collect(),
+        }
+    }
+
+    fn book(&self) -> &LazyHash<FontBook> {
+        self.book.as_ref().unwrap_or(self.base.book())
+    }
+
+    fn font(&self, index: usize) -> Option<Font> {
+        self.loaded
+            .get(index)?
+            .get_or_init(|| match self.base.source(index) {
+                Some(source) => source.load(),
+                None => {
+                    let base_len = self.loaded.len() - self.extra.len();
+                    self.extra.get(index - base_len)?.load()
+                }
+            })
+            .clone()
+    }
+}
+
 struct ImprintorNifWorld {
     root: PathBuf,
     source: Source,
     library: LazyHash<Library>,
-    fonts: FontStore,
+    fonts: CompileFonts,
     files: Arc<Mutex<HashMap<FileId, FileEntry>>>,
     time: time::OffsetDateTime,
     cache_directory: PathBuf,
@@ -76,14 +149,7 @@ impl ImprintorNifWorld {
     fn new(config: ImprintorConfig) -> Self {
         let root = PathBuf::from(config.root_directory);
 
-        let mut font_store = FontStore::new();
-        font_store.extend(fonts::system());
-        font_store.extend(fonts::embedded());
-        if let Some(extra_fonts) = config.extra_fonts {
-            for path in &extra_fonts {
-                font_store.extend(fonts::scan(std::path::Path::new(path)));
-            }
-        }
+        let fonts = CompileFonts::new(config.extra_fonts.as_deref().unwrap_or_default());
 
         let mut dict = Dict::new();
 
@@ -101,7 +167,7 @@ impl ImprintorNifWorld {
 
         Self {
             source: Source::detached(config.source_document),
-            fonts: font_store,
+            fonts,
             time: time::OffsetDateTime::now_utc(),
             library: LazyHash::new(library),
             files: Arc::new(Mutex::new(HashMap::new())),
@@ -783,6 +849,42 @@ mod tests {
             assert!(!options.tagged);
         }
         assert!(!build_pdf_options(None, Some(false)).unwrap().tagged);
+    }
+
+    #[test]
+    fn extra_fonts_follow_the_base_fonts_and_do_not_leak_into_other_compiles() {
+        let directory = concat!(env!("CARGO_MANIFEST_DIR"), "/../../test/fonts").to_string();
+        let with_extra = CompileFonts::new(&[directory]);
+        let without = CompileFonts::new(&[]);
+
+        let index = with_extra
+            .book()
+            .select_family("varela round")
+            .last()
+            .unwrap();
+        assert_eq!(index, without.loaded.len());
+        assert_eq!(
+            with_extra.font(index).unwrap().info().family,
+            "Varela Round"
+        );
+        assert!(with_extra.font(index + 1).is_none());
+
+        assert!(without.font(index).is_none());
+        assert!(without.book().info(index).is_none());
+    }
+
+    #[test]
+    fn every_font_index_matches_the_book() {
+        let fonts = CompileFonts::new(&[]);
+        let embedded = fonts
+            .book()
+            .select_family("libertinus serif")
+            .last()
+            .unwrap();
+        assert_eq!(
+            fonts.font(embedded).unwrap().info(),
+            fonts.book().info(embedded).unwrap()
+        );
     }
 
     #[test]
