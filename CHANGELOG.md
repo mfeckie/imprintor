@@ -1,6 +1,6 @@
 ## Changelog
 
-## Unreleased
+## 0.11.0
 
 - **Changed:** system fonts are now scanned once per OS process instead of on every compile. The scan parses every installed font, so the saving depends on how many there are: after the first compile, a one-line document went from 118ms to under 1ms on a Mac with about 400 font files, and from 3.3ms to 0.5ms in a Linux container with 8. With many fonts installed, the OS process also stays much smaller. Fonts installed while the BEAM is running are not seen until it restarts. Directories in `:extra_fonts` are still scanned on every compile.
 - **Changed:** Typst's layout cache is freed before the PDF or PNG is exported, which lowers peak memory when large documents compile concurrently. On Linux, peak memory for 3,000-item documents fell by about 40% with 4 running at once and 60% with 14. With 14 at once, each compile also used about 45% more CPU time, with throughput about the same.
